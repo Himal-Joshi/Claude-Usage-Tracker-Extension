@@ -1,3 +1,4 @@
+import { saveAs } from 'file-saver';
 import type { Conversation } from '../types';
 
 /** Utilities for exporting Claude conversations to Markdown and ZIP formats. */
@@ -22,7 +23,6 @@ export const Exporter = {
 
   /** Exports a conversation as a single downloadable Markdown file. */
   exportMarkdown(conv: Conversation): void {
-    const { saveAs } = require('file-saver');
     const md = this.generateMarkdown(conv);
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     saveAs(blob, `claude-chat-${Date.now()}.md`);
@@ -35,7 +35,6 @@ export const Exporter = {
    */
   async exportZip(conv: Conversation): Promise<void> {
     const JSZip = (await import('jszip')).default;
-    const { saveAs } = await import('file-saver');
 
     const zip = new JSZip();
     zip.file('conversation.md', this.generateMarkdown(conv));
