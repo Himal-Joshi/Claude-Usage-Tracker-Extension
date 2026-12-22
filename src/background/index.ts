@@ -194,7 +194,11 @@ async function getOrgId(): Promise<string> {
   if (!Array.isArray(orgs) || orgs.length === 0) {
     throw new Error('No organizations found');
   }
-  cachedOrgId = orgs[0].uuid;
+  const chatOrg = orgs.find(
+    (org: { uuid?: string; capabilities?: string[] }) =>
+      Array.isArray(org?.capabilities) && org.capabilities.includes('chat') && typeof org.uuid === 'string'
+  );
+  cachedOrgId = (chatOrg || orgs[0]).uuid;
   return cachedOrgId!;
 }
 
@@ -219,6 +223,7 @@ async function handleFetchConversation(
     }
 
     if (!response.ok) {
+      console.warn('[Claude Usage Tracker] Failed to fetch conversation:', response.status);
       sendResponse({ success: false, error: `Failed to fetch conversation: ${response.status}` });
       return;
     }
@@ -238,7 +243,7 @@ async function handleFetchConversation(
       // Deduplicate with 2-second tolerance to avoid doubling up manual entries
       const merged = [...existingTimes];
       for (const t of humanMessageTimes) {
-        if (!merged.some(ex => Math.abs(ex - t) < 2000)) {
+        if (!merged.some(ex => Math.abs(ex - t) < 15_000)) {
           merged.push(t);
         }
       }
@@ -271,6 +276,7 @@ async function handleFetchUsage(
     }
 
     if (!response.ok) {
+      console.warn('[Claude Usage Tracker] Failed to fetch usage:', response.status);
       sendResponse({ success: false, error: `Failed to fetch usage: ${response.status}` });
       return;
     }

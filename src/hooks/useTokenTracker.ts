@@ -18,6 +18,77 @@ import type { DailyStats } from '../types';
 /** Minimum throttle interval between token recalculations (ms). */
 const THROTTLE_INTERVAL_MS = 1000;
 
+/** Shared cache TTL so multiple hook instances & DOM mutations don't hammer the API. */
+const CONVERSATION_CACHE_TTL_MS = 10_000;
+
+interface ConversationApiMessage {
+  text?: string;
+  content?: Array<{ type?: string; text?: string }>;
+  sender?: string;
+  created_at?: string;
+}
+
+interface ConversationApiResponse {
+  chat_messages?: ConversationApiMessage[];
+}
+
+interface CachedConversationEntry {
+  conversation: ConversationApiResponse;
+  fetchedAt: number;
+}
+
+const conversationCache = new Map<string, CachedConversationEntry>();
+const inFlightConversations = new Map<string, Promise<ConversationApiResponse>>();
+
+/** Extracts plain text from either `msg.text` or structured `msg.content[]` text blocks. */
+function extractApiMessageText(msg: ConversationApiMessage): string {
+  if (typeof msg.text === 'string' && msg.text.length > 0) {
+    return msg.text;
+  }
+  if (Array.isArray(msg.content)) {
+    return msg.content
+      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text as string)
+      .join('\n');
+  }
+  return '';
+}
+
+/** Fetches a conversation with module-level caching and in-flight request deduplication. */
+function fetchConversationCached(conversationId: string): Promise<ConversationApiResponse> {
+  const cached = conversationCache.get(conversationId);
+  if (cached && Date.now() - cached.fetchedAt < CONVERSATION_CACHE_TTL_MS) {
+    return Promise.resolve(cached.conversation);
+  }
+
+  const existingPromise = inFlightConversations.get(conversationId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = new Promise<ConversationApiResponse>((resolve, reject) => {
+    chrome.runtime.sendMessage({ action: 'fetch_conversation', conversationId }, (response) => {
+      inFlightConversations.delete(conversationId);
+
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+
+      if (response && response.success && response.conversation) {
+        const conversation = response.conversation as ConversationApiResponse;
+        conversationCache.set(conversationId, { conversation, fetchedAt: Date.now() });
+        resolve(conversation);
+      } else {
+        reject(new Error(response?.error || 'Failed to fetch conversation from API'));
+      }
+    });
+  });
+
+  inFlightConversations.set(conversationId, promise);
+  return promise;
+}
+
 const getConversationId = (): string | null => {
   const match = window.location.pathname.match(/\/chat\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i);
   return match ? match[1] : null;
@@ -29,7 +100,8 @@ const getConversationId = (): string | null => {
  *
  * @returns Token counts, exactness flag, context limit, truncation status, and today's total.
  */
-export function useTokenTracker() {
+export function useTokenTracker(options: { recordStats?: boolean } = {}) {
+  const { recordStats = true } = options;
   const [tokens, setTokens] = useState({ input: 0, output: 0, total: 0 });
   const [isExact, setIsExact] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
@@ -70,7 +142,7 @@ export function useTokenTracker() {
         const data = await chrome.storage.local.get('stats');
         const stats = (data.stats as Record<string, DailyStats>) || {};
         if (stats[today]) {
-          setTodayTotal(stats[today].inputTokens);
+          setTodayTotal((stats[today].inputTokens || 0) + (stats[today].outputTokens || 0));
         }
       } catch {
         // Storage unavailable
@@ -84,7 +156,7 @@ export function useTokenTracker() {
         const today = new Date().toISOString().split('T')[0];
         const newStats = (changes.stats.newValue as Record<string, DailyStats>) || {};
         if (newStats[today]) {
-          setTodayTotal(newStats[today].inputTokens);
+          setTodayTotal((newStats[today].inputTokens || 0) + (newStats[today].outputTokens || 0));
         }
       }
     };
@@ -98,7 +170,7 @@ export function useTokenTracker() {
         try { chrome.storage.onChanged.removeListener(listener); } catch { /* context invalidated */ }
       }
     };
-  }, []);
+  }, [recordStats]);
 
   // Main token calculation effect
   useEffect(() => {
@@ -107,6 +179,7 @@ export function useTokenTracker() {
     let lastExecuted = 0;
 
     const recordDailyUsage = (tokenCount: number, turnsCount: number) => {
+      if (!recordStats) return;
       const today = new Date().toISOString().split('T')[0];
       const isInputFocused =
         document.activeElement?.getAttribute('contenteditable') === 'true' ||
@@ -149,48 +222,45 @@ export function useTokenTracker() {
 
       if (conversationId) {
         try {
-          const apiResult = await new Promise<{ text: string, turnsCount: number }>((resolve, reject) => {
-            chrome.runtime.sendMessage({ action: 'fetch_conversation', conversationId }, (response) => {
-              if (response && response.success && response.conversation) {
-                const chatMessages = response.conversation.chat_messages || [];
-                chatMessages.sort((a: any, b: any) => {
-                  const t1 = a.created_at ? new Date(a.created_at).getTime() : 0;
-                  const t2 = b.created_at ? new Date(b.created_at).getTime() : 0;
-                  return t1 - t2;
-                });
-
-                let apiText = chatMessages.map((msg: any) => msg.text || '').join('\n');
-                const apiUserMessagesCount = chatMessages.filter((msg: any) => msg.sender === 'human').length;
-
-                const domMessages = collectChatMessages();
-                let supplementedText = apiText;
-                let supplementedTurnsCount = apiUserMessagesCount;
-
-                if (domMessages.length > chatMessages.length) {
-                  const unsavedDomMessages = domMessages.slice(chatMessages.length);
-                  const unsavedText = unsavedDomMessages.map(msg => msg.plainText).join('\n');
-                  supplementedText += '\n' + unsavedText;
-                  supplementedTurnsCount += unsavedDomMessages.filter(msg => msg.role === 'user').length;
-                }
-
-                const inputElement = document.querySelector('div[contenteditable="true"]');
-                const inputText = inputElement?.textContent || '';
-                if (inputText.trim().length > 0) {
-                  supplementedText += '\n' + inputText;
-                }
-
-                resolve({ text: supplementedText, turnsCount: supplementedTurnsCount });
-              } else {
-                reject(new Error(response?.error || 'Failed to fetch conversation from API'));
-              }
-            });
+          const conversation = await fetchConversationCached(conversationId);
+          const chatMessages = [...(conversation.chat_messages || [])];
+          chatMessages.sort((a, b) => {
+            const t1 = a.created_at ? new Date(a.created_at).getTime() : 0;
+            const t2 = b.created_at ? new Date(b.created_at).getTime() : 0;
+            return t1 - t2;
           });
 
-          text = apiResult.text;
-          turnsCount = apiResult.turnsCount;
+          const apiText = chatMessages.map(extractApiMessageText).filter(Boolean).join('\n');
+          const apiUserMessagesCount = chatMessages.filter((msg) => msg.sender === 'human').length;
+
+          const domMessages = collectChatMessages();
+          let supplementedText = apiText;
+          let supplementedTurnsCount = apiUserMessagesCount;
+
+          if (!apiText && domMessages.length > 0) {
+            supplementedText = domMessages.map(msg => msg.plainText).join('\n');
+            supplementedTurnsCount = Math.max(
+              apiUserMessagesCount,
+              domMessages.filter(msg => msg.role === 'user').length,
+            );
+          } else if (domMessages.length > chatMessages.length) {
+            const unsavedDomMessages = domMessages.slice(chatMessages.length);
+            const unsavedText = unsavedDomMessages.map(msg => msg.plainText).join('\n');
+            supplementedText += '\n' + unsavedText;
+            supplementedTurnsCount += unsavedDomMessages.filter(msg => msg.role === 'user').length;
+          }
+
+          const inputElement = document.querySelector('div[contenteditable="true"]');
+          const inputText = inputElement?.textContent || '';
+          if (inputText.trim().length > 0) {
+            supplementedText += '\n' + inputText;
+          }
+
+          text = supplementedText;
+          turnsCount = supplementedTurnsCount;
           usedApi = true;
         } catch (err) {
-          // Fallback to DOM parsing on error
+          console.warn('[Claude Usage Tracker] fetch_conversation failed, falling back to DOM:', (err as Error)?.message || err);
         }
       }
 
@@ -200,7 +270,8 @@ export function useTokenTracker() {
       }
 
       chrome.runtime.sendMessage({ action: 'get_public_settings' }, (response) => {
-        if (!response || !response.success) return;
+        if (!isContextValid()) return;
+        if (chrome.runtime.lastError || !response || !response.success) return;
 
         const { hasApiKey, claudePlan } = response;
         setContextLimit(claudePlan === 'Pro' || claudePlan === 'Team' ? PRO_CONTEXT_LIMIT : FREE_CONTEXT_LIMIT);
@@ -285,7 +356,7 @@ export function useTokenTracker() {
       clearTimeout(debounceTimer);
       clearTimeout(apiDebounceTimer);
     };
-  }, []);
+  }, [recordStats]);
 
   return { tokens, isExact, contextLimit, isTruncated, todayTotal };
 }

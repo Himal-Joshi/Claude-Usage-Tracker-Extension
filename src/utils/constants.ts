@@ -17,7 +17,7 @@ export type ModelType = 'opus' | 'sonnet' | 'haiku';
 /** Mapping from internal model identifiers to Anthropic API model strings. */
 export const MODEL_API_IDENTIFIERS: Record<ModelType, string> = {
   opus:   'claude-opus-4-5',
-  sonnet: 'claude-sonnet-4-6',
+  sonnet: 'claude-sonnet-5-6',
   haiku:  'claude-haiku-4-5-20251001',
 };
 
@@ -133,8 +133,8 @@ export function detectModel(): ModelType {
   }
 
   const bodyText = (document.body.textContent || '').substring(0, BODY_SCAN_LIMIT).toLowerCase();
-  if (bodyText.includes('claude 3 opus') || bodyText.includes('claude 3.5 opus')) return 'opus';
-  if (bodyText.includes('claude 3 haiku') || bodyText.includes('claude 3.5 haiku')) return 'haiku';
+  if (bodyText.includes('claude opus') || bodyText.includes('claude 3 opus') || bodyText.includes('claude 3.5 opus')) return 'opus';
+  if (bodyText.includes('claude haiku') || bodyText.includes('claude 3 haiku') || bodyText.includes('claude 3.5 haiku')) return 'haiku';
 
   return DEFAULT_MODEL;
 }

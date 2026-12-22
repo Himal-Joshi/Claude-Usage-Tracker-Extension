@@ -30,8 +30,16 @@ export function useMessageTracker() {
     if (!isContextValid()) return;
 
     chrome.runtime.sendMessage({ action: 'fetch_usage' }, async (response) => {
-      if (response && response.success && response.usage) {
-        const usage = response.usage;
+      if (!isContextValid()) return;
+
+      if (chrome.runtime.lastError) {
+        console.warn('[Claude Usage Tracker] fetch_usage runtime error:', chrome.runtime.lastError.message);
+      }
+
+      const usage = response?.success ? response.usage : null;
+      const hasApiUsageData = !!(usage && (usage.five_hour || usage.seven_day));
+
+      if (hasApiUsageData) {
         let sessionPercentage = 0;
         let resetTime = 'Not set';
         let weeklyPercentage = 0;
@@ -41,7 +49,11 @@ export function useMessageTracker() {
           sessionPercentage = rawUtil <= 1 ? Math.round(rawUtil * 100) : Math.round(rawUtil);
 
           if (usage.five_hour.resets_at) {
-            const resetMs = new Date(usage.five_hour.resets_at).getTime();
+            const rawReset = usage.five_hour.resets_at;
+            const resetMs =
+              typeof rawReset === 'number'
+                ? rawReset < 1e12 ? rawReset * 1000 : rawReset
+                : new Date(rawReset).getTime();
             const remaining = resetMs - Date.now();
             if (remaining > 0) {
               const hours = Math.floor(remaining / (60 * 60 * 1000));
@@ -62,19 +74,24 @@ export function useMessageTracker() {
           resetTime,
           weeklyPercentage,
           messagesLeft: Math.max(0, Math.round(45 * (1 - sessionPercentage / 100))),
+          isEstimated: false,
         }));
       } else {
-        // Fallback to local calculation
+        if (response && !response.success) {
+          console.warn('[Claude Usage Tracker] fetch_usage failed:', response.error);
+        }
+        // Fallback to local calculation (also used on Free plans where five_hour/seven_day are null)
         try {
           const state = await StorageManager.getState();
           const messageTimes = await StorageManager.getMessageTimes();
           const currentStats = calculateUsageStats(messageTimes, state.settings);
-          setStats(currentStats);
+          setStats({ ...currentStats, isEstimated: true });
         } catch (e: unknown) {
           const message = (e as Error).message || '';
           if (message.includes('context invalidated') || message.includes('Extension context invalidated')) {
             return;
           }
+          console.warn('[Claude Usage Tracker] local usage fallback failed:', message);
         }
       }
     });

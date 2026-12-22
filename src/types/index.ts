@@ -70,6 +70,7 @@ export interface UsageStats {
   weeklyPercentage: number;
   messagesLeft: number;
   resetTime: string;
+  isEstimated?: boolean;
 }
 
 /** Context extracted from an active Claude chat for cross-model transfer. */
