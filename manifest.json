@@ -4,17 +4,17 @@
   "version": "1.0.0",
   "description": "Track token usage, context window, and export conversations for Claude.",
   "icons": {
-    "16": "public/icon.png",
-    "48": "public/icon.png",
-    "128": "public/icon.png"
+    "16": "public/icon-16.png",
+    "48": "public/icon-48.png",
+    "128": "public/icon-128.png"
   },
   "action": {
     "default_title": "Claude Usage Tracker",
     "default_popup": "src/options/index.html",
     "default_icon": {
-      "16": "public/icon.png",
-      "48": "public/icon.png",
-      "128": "public/icon.png"
+      "16": "public/icon-16.png",
+      "48": "public/icon-48.png",
+      "128": "public/icon-128.png"
     }
   },
   "options_ui": {
