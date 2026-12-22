@@ -39,6 +39,9 @@ function injectApp() {
 
   const existingRoot = document.getElementById('claude-usage-tracker-root');
   if (existingRoot) {
+    if (existingRoot === chatBox || existingRoot.contains(chatBox)) {
+      return;
+    }
     if (existingRoot.nextElementSibling !== chatBox) {
       chatBox.insertAdjacentElement('beforebegin', existingRoot);
     }
@@ -286,7 +289,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // ---------------------------------------------------------------------------
 
 function getInputValue(): string {
-  const inputElement = document.querySelector('div[contenteditable="true"], textarea');
+  const candidates = Array.from(document.querySelectorAll('div[contenteditable="true"], textarea'));
+  const inputElement = candidates.find(
+    (el) =>
+      !el.closest('#claude-usage-tracker-root') &&
+      !el.closest('#claude-usage-tracker-sidebar-root') &&
+      !el.closest('#claude-usage-tracker-header-root') &&
+      !el.closest('#claude-usage-tracker-modal-root'),
+  );
   if (!inputElement) return '';
   if (inputElement.tagName === 'TEXTAREA') {
     return (inputElement as HTMLTextAreaElement).value.trim();
@@ -371,13 +381,19 @@ document.addEventListener(
     const button = target.closest('button');
     if (button) {
       const label = (button.getAttribute('aria-label') || '').toLowerCase();
-      const isUpload = label.includes('upload') || label.includes('add') || label.includes('attach') || button.querySelector('input[type="file"]');
-      const isModel = label.includes('model') || label.includes('version') || label.includes('sonnet') || label.includes('opus') || label.includes('haiku');
-      const isVoice = label.includes('mic') || label.includes('voice') || label.includes('audio') || label.includes('speech');
-      const isExtension = button.closest('#claude-usage-tracker-root') || button.closest('#claude-usage-tracker-header-root');
+      const isExtension =
+        button.closest('#claude-usage-tracker-root') ||
+        button.closest('#claude-usage-tracker-sidebar-root') ||
+        button.closest('#claude-usage-tracker-header-root') ||
+        button.closest('#claude-usage-tracker-modal-root');
+      const isSendButton =
+        !isExtension &&
+        (button.getAttribute('type') === 'submit' ||
+          label.includes('send') ||
+          label.includes('submit'));
 
-      if (!isUpload && !isModel && !isVoice && !isExtension) {
-        if (getInputValue().trim().length > 0) recordMessageSent();
+      if (isSendButton && getInputValue().trim().length > 0) {
+        recordMessageSent();
       }
     }
   },

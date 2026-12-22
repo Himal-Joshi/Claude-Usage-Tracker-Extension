@@ -7,7 +7,19 @@ import {
 import { extractMessageContent } from './domParser';
 
 /** Keywords that identify the main sidebar navigation element. */
-const SIDEBAR_NAV_KEYWORDS = ['New chat', 'Chats', 'Recents', 'Usage'];
+const SIDEBAR_NAV_KEYWORDS = ['New chat', 'New', 'Chats and tasks', 'Chats', 'Recents', 'Usage'];
+
+/** Labels identifying the sidebar section header above the recent conversations list. */
+const RECENTS_HEADER_LABELS = ['Recents', 'Chats and tasks'];
+
+/** Returns true when an element is rendered and visible in the viewport layout. */
+function isVisibleElement(el: Element): boolean {
+  if ((el as HTMLElement).hidden) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
 
 /** Maximum Y-coordinate (px) for an element to be considered "in the header". */
 const HEADER_VIEWPORT_MAX_Y = 120;
@@ -32,13 +44,21 @@ export function findSidebar(): HTMLElement | null {
 }
 
 /**
- * Finds the "Recents" text header inside the sidebar.
+ * Finds the "Recents" / "Chats and tasks" section header inside the sidebar.
  * Used as an insertion anchor for the sidebar usage widget.
  */
 export function findRecentsHeader(sidebar: HTMLElement): HTMLElement | null {
   const elements = sidebar.querySelectorAll('*');
   for (const el of elements) {
-    if (el.children.length === 0 && el.textContent?.trim() === 'Recents') {
+    const text = el.textContent?.trim();
+    if (!text) continue;
+    if (el.children.length === 0 && RECENTS_HEADER_LABELS.includes(text)) {
+      return el as HTMLElement;
+    }
+  }
+  for (const el of sidebar.querySelectorAll('button, h2, h3, summary')) {
+    const text = el.textContent?.trim() || '';
+    if (RECENTS_HEADER_LABELS.some(label => text === label || text.startsWith(label))) {
       return el as HTMLElement;
     }
   }
@@ -124,8 +144,19 @@ export function findChatScrollContainer(): HTMLElement | null {
  * Locates the outermost container of Claude's chat input box (the prompt card/form/fieldset)
  * so that widgets can be cleanly anchored above or relative to it.
  */
+/** Returns true when an element lives inside one of the extension's own injected roots. */
+export function isExtensionElement(el: Element): boolean {
+  return !!(
+    el.closest('#claude-usage-tracker-root') ||
+    el.closest('#claude-usage-tracker-sidebar-root') ||
+    el.closest('#claude-usage-tracker-header-root') ||
+    el.closest('#claude-usage-tracker-modal-root')
+  );
+}
+
 export function findChatBoxContainer(): HTMLElement | null {
-  const input = document.querySelector('div[contenteditable="true"], textarea');
+  const candidates = Array.from(document.querySelectorAll('div[contenteditable="true"], textarea'));
+  const input = candidates.find((el) => isVisibleElement(el) && !isExtensionElement(el));
   if (!input) return null;
 
   // 1. Direct form or fieldset check (standard Claude input wrapper)
