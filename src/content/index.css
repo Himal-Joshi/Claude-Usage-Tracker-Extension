@@ -1,5 +1,25 @@
 @import "tailwindcss";
 
-#claude-usage-tracker-root {
+#claude-usage-tracker-root,
+#claude-usage-tracker-sidebar-root,
+#claude-usage-tracker-header-root,
+#claude-usage-tracker-modal-root {
   font-family: inherit;
+}
+
+.cut-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.cut-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cut-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+.cut-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
