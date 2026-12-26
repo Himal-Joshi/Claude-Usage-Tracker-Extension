@@ -2,7 +2,21 @@ import React, { useState, useEffect } from 'react';
 import { Settings as SettingsIcon, BarChart2, Shield, AlertCircle, CheckCircle2, ChevronRight, MessageSquare, Save, Zap, Copy, ClipboardCheck, Download, RefreshCw } from 'lucide-react';
 import { StorageManager } from '../storage';
 import { RATES, TOKENS_PER_MILLION, COPY_FEEDBACK_DURATION_MS } from '../utils/constants';
-import type { UserSettings, DailyStats, ActiveChatContext } from '../types';
+import {
+  BASELINE_CONTEXT_LIMIT,
+  EXTENDED_500K_LIMIT,
+  EXTENDED_1M_LIMIT,
+} from '../utils/contextWindow';
+import type { ClaudePlan, UserSettings, DailyStats, ActiveChatContext } from '../types';
+
+const PLANS: ClaudePlan[] = ['Free', 'Pro', 'Team', 'Max', 'Enterprise'];
+
+const CONTEXT_LIMIT_OPTIONS: Array<{ label: string; value: number }> = [
+  { label: 'Auto', value: 0 },
+  { label: '200K', value: BASELINE_CONTEXT_LIMIT },
+  { label: '500K', value: EXTENDED_500K_LIMIT },
+  { label: '1M', value: EXTENDED_1M_LIMIT },
+];
 import '../content/index.css';
 
 /**
@@ -287,12 +301,12 @@ const OptionsApp: React.FC = () => {
               <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider flex items-center gap-2">
                 Subscription Plan
               </h3>
-              <div className="grid grid-cols-3 gap-2">
-                {['Free', 'Pro', 'Team'].map((plan) => (
+              <div className="flex flex-wrap gap-2">
+                {PLANS.map((plan) => (
                   <button
                     key={plan}
-                    onClick={() => setSettings({ ...settings, claudePlan: plan as any })}
-                    className={`py-2 rounded-lg text-sm font-semibold transition-all cursor-pointer ${
+                    onClick={() => setSettings({ ...settings, claudePlan: plan })}
+                    className={`px-3 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                       settings.claudePlan === plan
                         ? 'bg-orange-500/20 text-orange-400 border border-orange-500/50'
                         : 'bg-black/20 text-gray-400 border border-white/[0.04] hover:bg-white/[0.02]'
@@ -302,6 +316,36 @@ const OptionsApp: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Context Window Limit */}
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider flex items-center gap-2">
+                Context Window Limit
+              </h3>
+              <div className="grid grid-cols-4 gap-2">
+                {CONTEXT_LIMIT_OPTIONS.map((option) => {
+                  const isActive = option.value === 0
+                    ? !settings.contextWindowLimit
+                    : settings.contextWindowLimit === option.value;
+                  return (
+                    <button
+                      key={option.label}
+                      onClick={() => setSettings({ ...settings, contextWindowLimit: option.value })}
+                      className={`py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-orange-500/20 text-orange-400 border border-orange-500/50'
+                          : 'bg-black/20 text-gray-400 border border-white/[0.04] hover:bg-white/[0.02]'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-gray-500 leading-relaxed">
+                Auto detects 200K / 500K / 1M from the active model &amp; plan per Claude docs. Pick 500K if Sonnet 5.5/5.6 is capped by combined Chat + Cowork.
+              </p>
             </div>
 
             {/* Custom Limits */}

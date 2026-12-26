@@ -1,19 +1,25 @@
 import { useState, useEffect, useRef } from 'react';
 import { StorageManager } from '../storage';
-import { detectModel } from '../utils/constants';
 import {
+  detectModel,
+  detectModelLabel,
   ESTIMATED_OUTPUT_RATIO,
   TRUNCATE_CHAR_LIMIT,
   API_TEXT_LIMIT,
   API_DEBOUNCE_MS,
   PATHNAME_POLL_MS,
-  PRO_CONTEXT_LIMIT,
-  FREE_CONTEXT_LIMIT,
 } from '../utils/constants';
+import {
+  BASELINE_CONTEXT_LIMIT,
+  extractConversationContext,
+  resolveContextWindow,
+  distributeTokenBreakdown,
+} from '../utils/contextWindow';
+import type { ContextCharCounts, ConversationMessageInput } from '../utils/contextWindow';
 import { isContextValid, dedupeByAncestor } from '../utils/chromeHelpers';
-import { collectChatMessages } from '../utils/domFinders';
+import { collectChatMessages, isExtensionElement } from '../utils/domFinders';
 import { ALL_MESSAGE_SELECTORS, USER_MESSAGE_SELECTOR_STRING } from '../utils/domConstants';
-import type { DailyStats } from '../types';
+import type { ClaudePlan, ContextWindowInfo, DailyStats } from '../types';
 
 /** Minimum throttle interval between token recalculations (ms). */
 const THROTTLE_INTERVAL_MS = 1000;
@@ -21,15 +27,9 @@ const THROTTLE_INTERVAL_MS = 1000;
 /** Shared cache TTL so multiple hook instances & DOM mutations don't hammer the API. */
 const CONVERSATION_CACHE_TTL_MS = 10_000;
 
-interface ConversationApiMessage {
-  text?: string;
-  content?: Array<{ type?: string; text?: string }>;
-  sender?: string;
-  created_at?: string;
-}
-
 interface ConversationApiResponse {
-  chat_messages?: ConversationApiMessage[];
+  model?: string;
+  chat_messages?: ConversationMessageInput[];
 }
 
 interface CachedConversationEntry {
@@ -40,19 +40,20 @@ interface CachedConversationEntry {
 const conversationCache = new Map<string, CachedConversationEntry>();
 const inFlightConversations = new Map<string, Promise<ConversationApiResponse>>();
 
-/** Extracts plain text from either `msg.text` or structured `msg.content[]` text blocks. */
-function extractApiMessageText(msg: ConversationApiMessage): string {
-  if (typeof msg.text === 'string' && msg.text.length > 0) {
-    return msg.text;
-  }
-  if (Array.isArray(msg.content)) {
-    return msg.content
-      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-      .map((block) => block.text as string)
-      .join('\n');
-  }
-  return '';
-}
+const EMPTY_CHAR_COUNTS: ContextCharCounts = {
+  messages: 0,
+  thinking: 0,
+  tools: 0,
+  attachments: 0,
+};
+
+const DEFAULT_RESOLVED_WINDOW: Omit<ContextWindowInfo, 'percentage' | 'remaining' | 'breakdown'> = {
+  limit: BASELINE_CONTEXT_LIMIT,
+  source: 'default',
+  modelLabel: 'Claude',
+  maxOutputTokens: undefined,
+  isCoworkCappedCandidate: false,
+};
 
 /** Fetches a conversation with module-level caching and in-flight request deduplication. */
 function fetchConversationCached(conversationId: string): Promise<ConversationApiResponse> {
@@ -94,20 +95,32 @@ const getConversationId = (): string | null => {
   return match ? match[1] : null;
 };
 
+function getActiveInputText(): string {
+  const candidates = Array.from(document.querySelectorAll('div[contenteditable="true"]'));
+  const inputElement = candidates.find((el) => !isExtensionElement(el));
+  return inputElement?.textContent || '';
+}
+
 /**
- * Tracks estimated token usage for the current chat session.
+ * Tracks estimated token usage and context window capacity for the current chat session.
  * Combines local BPE estimation with optional Anthropic API exact counts.
  *
- * @returns Token counts, exactness flag, context limit, truncation status, and today's total.
+ * @returns Token counts, exactness flag, context window metadata, truncation status, and today's total.
  */
 export function useTokenTracker(options: { recordStats?: boolean } = {}) {
   const { recordStats = true } = options;
   const [tokens, setTokens] = useState({ input: 0, output: 0, total: 0 });
   const [isExact, setIsExact] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
-  const [contextLimit, setContextLimit] = useState(PRO_CONTEXT_LIMIT);
+  const [resolvedWindow, setResolvedWindow] = useState(DEFAULT_RESOLVED_WINDOW);
+  const [charCounts, setCharCounts] = useState<ContextCharCounts>(EMPTY_CHAR_COUNTS);
+  const [hasUntrackedMedia, setHasUntrackedMedia] = useState(false);
   const [todayTotal, setTodayTotal] = useState(0);
+
   const requestIdRef = useRef(0);
+  const lastEstimatedTextRef = useRef<string | null>(null);
+  const lastCountedKeyRef = useRef<string | null>(null);
+  const calculateTokensRef = useRef<(() => void) | null>(null);
 
   const [currentChatId, setCurrentChatId] = useState(window.location.pathname);
   const isInitialRef = useRef(true);
@@ -128,12 +141,14 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
         lastInputTokensRef.current = 0;
         lastOutputTokensRef.current = 0;
         lastTotalTokensRef.current = 0;
+        lastEstimatedTextRef.current = null;
+        lastCountedKeyRef.current = null;
       }
     }, PATHNAME_POLL_MS);
     return () => clearInterval(interval);
   }, [currentChatId]);
 
-  // Track today's total from storage
+  // Track today's total and refresh context limit when settings change
   useEffect(() => {
     const fetchTodayTotal = async () => {
       if (!isContextValid()) return;
@@ -158,6 +173,9 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
         if (newStats[today]) {
           setTodayTotal((newStats[today].inputTokens || 0) + (newStats[today].outputTokens || 0));
         }
+      }
+      if (areaName === 'local' && changes.settings) {
+        calculateTokensRef.current?.();
       }
     };
 
@@ -219,10 +237,15 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
       let text = '';
       let turnsCount = 0;
       let usedApi = false;
+      let rawModel: string | null = null;
+      let nextCharCounts: ContextCharCounts = EMPTY_CHAR_COUNTS;
+      let nextHasUntrackedMedia = false;
 
       if (conversationId) {
         try {
           const conversation = await fetchConversationCached(conversationId);
+          rawModel = typeof conversation.model === 'string' ? conversation.model : null;
+
           const chatMessages = [...(conversation.chat_messages || [])];
           chatMessages.sort((a, b) => {
             const t1 = a.created_at ? new Date(a.created_at).getTime() : 0;
@@ -230,34 +253,44 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
             return t1 - t2;
           });
 
-          const apiText = chatMessages.map(extractApiMessageText).filter(Boolean).join('\n');
-          const apiUserMessagesCount = chatMessages.filter((msg) => msg.sender === 'human').length;
-
+          const extracted = extractConversationContext(chatMessages);
           const domMessages = collectChatMessages();
-          let supplementedText = apiText;
-          let supplementedTurnsCount = apiUserMessagesCount;
 
-          if (!apiText && domMessages.length > 0) {
-            supplementedText = domMessages.map(msg => msg.plainText).join('\n');
+          let supplementedText = extracted.text;
+          let supplementedTurnsCount = extracted.turnsCount;
+          let messageExtraChars = 0;
+
+          if (!extracted.text && domMessages.length > 0) {
+            const domText = domMessages.map((msg) => msg.plainText).join('\n');
+            supplementedText = domText;
+            messageExtraChars += domText.length;
             supplementedTurnsCount = Math.max(
-              apiUserMessagesCount,
-              domMessages.filter(msg => msg.role === 'user').length,
+              extracted.turnsCount,
+              domMessages.filter((msg) => msg.role === 'user').length,
             );
           } else if (domMessages.length > chatMessages.length) {
             const unsavedDomMessages = domMessages.slice(chatMessages.length);
-            const unsavedText = unsavedDomMessages.map(msg => msg.plainText).join('\n');
-            supplementedText += '\n' + unsavedText;
-            supplementedTurnsCount += unsavedDomMessages.filter(msg => msg.role === 'user').length;
+            const unsavedText = unsavedDomMessages.map((msg) => msg.plainText).join('\n');
+            supplementedText = supplementedText ? `${supplementedText}\n${unsavedText}` : unsavedText;
+            messageExtraChars += unsavedText.length;
+            supplementedTurnsCount += unsavedDomMessages.filter((msg) => msg.role === 'user').length;
           }
 
-          const inputElement = document.querySelector('div[contenteditable="true"]');
-          const inputText = inputElement?.textContent || '';
+          const inputText = getActiveInputText();
           if (inputText.trim().length > 0) {
-            supplementedText += '\n' + inputText;
+            supplementedText = supplementedText ? `${supplementedText}\n${inputText}` : inputText;
+            messageExtraChars += inputText.length;
           }
 
           text = supplementedText;
           turnsCount = supplementedTurnsCount;
+          nextCharCounts = {
+            messages: extracted.charCounts.messages + messageExtraChars,
+            thinking: extracted.charCounts.thinking,
+            tools: extracted.charCounts.tools,
+            attachments: extracted.charCounts.attachments,
+          };
+          nextHasUntrackedMedia = extracted.hasUntrackedMedia;
           usedApi = true;
         } catch (err) {
           console.warn('[Claude Usage Tracker] fetch_conversation failed, falling back to DOM:', (err as Error)?.message || err);
@@ -267,14 +300,36 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
       if (!usedApi) {
         text = gatherConversationText();
         turnsCount = countDedupedUserMessages();
+        nextCharCounts = {
+          messages: text.length,
+          thinking: 0,
+          tools: 0,
+          attachments: 0,
+        };
+      }
+
+      if (!rawModel) {
+        rawModel = detectModelLabel();
       }
 
       chrome.runtime.sendMessage({ action: 'get_public_settings' }, (response) => {
         if (!isContextValid()) return;
         if (chrome.runtime.lastError || !response || !response.success) return;
 
-        const { hasApiKey, claudePlan } = response;
-        setContextLimit(claudePlan === 'Pro' || claudePlan === 'Team' ? PRO_CONTEXT_LIMIT : FREE_CONTEXT_LIMIT);
+        const { hasApiKey, claudePlan, contextWindowLimit } = response as {
+          hasApiKey: boolean;
+          claudePlan: ClaudePlan;
+          contextWindowLimit?: number;
+        };
+
+        const nextWindow = resolveContextWindow({
+          rawModel,
+          plan: claudePlan,
+          overrideLimit: contextWindowLimit,
+        });
+        setResolvedWindow(nextWindow);
+        setCharCounts(nextCharCounts);
+        setHasUntrackedMedia(nextHasUntrackedMedia);
 
         let textToEstimate = text;
         if (textToEstimate.length > TRUNCATE_CHAR_LIMIT) {
@@ -284,32 +339,43 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
           setIsTruncated(false);
         }
 
-        requestIdRef.current += 1;
+        const hasNewEstimateText = textToEstimate !== lastEstimatedTextRef.current;
+        if (hasNewEstimateText) {
+          lastEstimatedTextRef.current = textToEstimate;
+          requestIdRef.current += 1;
+        }
         const currentReqId = requestIdRef.current;
 
-        chrome.runtime.sendMessage(
-          { action: 'estimate_tokens', text: textToEstimate, requestId: currentReqId },
-          (estimateResponse) => {
-            if (estimateResponse?.success && currentReqId === requestIdRef.current) {
-              setTokens({
-                input: Math.floor(estimateResponse.tokenCount * (1 - ESTIMATED_OUTPUT_RATIO)),
-                output: Math.ceil(estimateResponse.tokenCount * ESTIMATED_OUTPUT_RATIO),
-                total: estimateResponse.tokenCount,
-              });
-              setIsExact(false);
-              recordDailyUsage(estimateResponse.tokenCount, turnsCount);
-            }
-          },
-        );
+        if (hasNewEstimateText) {
+          chrome.runtime.sendMessage(
+            { action: 'estimate_tokens', text: textToEstimate, requestId: currentReqId },
+            (estimateResponse) => {
+              if (estimateResponse?.success && currentReqId === requestIdRef.current) {
+                setTokens({
+                  input: Math.floor(estimateResponse.tokenCount * (1 - ESTIMATED_OUTPUT_RATIO)),
+                  output: Math.ceil(estimateResponse.tokenCount * ESTIMATED_OUTPUT_RATIO),
+                  total: estimateResponse.tokenCount,
+                });
+                setIsExact(false);
+                recordDailyUsage(estimateResponse.tokenCount, turnsCount);
+              }
+            },
+          );
+        }
 
         if (hasApiKey) {
+          const textForApi = text.substring(0, API_TEXT_LIMIT);
           clearTimeout(apiDebounceTimer);
           apiDebounceTimer = setTimeout(() => {
             const detected = detectModel();
+            const countKey = `${detected}:${textForApi}`;
+            if (countKey === lastCountedKeyRef.current) return;
+
             chrome.runtime.sendMessage(
-              { action: 'count_tokens', text: text.substring(0, API_TEXT_LIMIT), model: detected },
+              { action: 'count_tokens', text: textForApi, model: detected },
               (exactResponse) => {
                 if (exactResponse?.success && typeof exactResponse.tokens === 'number' && currentReqId === requestIdRef.current) {
+                  lastCountedKeyRef.current = countKey;
                   const exactTotal = exactResponse.tokens;
                   setTokens({
                     input: Math.floor(exactTotal * (1 - ESTIMATED_OUTPUT_RATIO)),
@@ -326,6 +392,7 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
       });
     };
 
+    calculateTokensRef.current = calculateTokens;
     calculateTokens();
 
     const handleInteraction = () => {
@@ -350,6 +417,7 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
     document.addEventListener('keyup', handleInteraction, true);
 
     return () => {
+      calculateTokensRef.current = null;
       observer.disconnect();
       document.removeEventListener('input', handleInteraction, true);
       document.removeEventListener('keyup', handleInteraction, true);
@@ -358,7 +426,19 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
     };
   }, [recordStats]);
 
-  return { tokens, isExact, contextLimit, isTruncated, todayTotal };
+  const contextLimit = resolvedWindow.limit;
+  const remaining = Math.max(0, contextLimit - tokens.total);
+  const percentage = contextLimit > 0 ? Math.round((tokens.total / contextLimit) * 100) : 0;
+  const breakdown = distributeTokenBreakdown(tokens.total, charCounts, hasUntrackedMedia);
+
+  const contextWindow: ContextWindowInfo = {
+    ...resolvedWindow,
+    percentage,
+    remaining,
+    breakdown,
+  };
+
+  return { tokens, isExact, contextLimit, contextWindow, isTruncated, todayTotal };
 }
 
 // ---------------------------------------------------------------------------
@@ -370,8 +450,7 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
  * elements with the current input box content.
  */
 function gatherConversationText(): string {
-  const inputElement = document.querySelector('div[contenteditable="true"]');
-  const inputText = inputElement?.textContent || '';
+  const inputText = getActiveInputText();
 
   const isNewChatUrl = window.location.pathname === '/' || window.location.pathname === '/new';
   const chatContainer = document.querySelector('.flex-1.overflow-hidden') || document.body;
@@ -386,7 +465,7 @@ function gatherConversationText(): string {
   const messageElements = dedupeByAncestor(rawElements);
 
   if (messageElements.length > 0) {
-    const messagesText = messageElements.map(el => el.textContent).join('\n');
+    const messagesText = messageElements.map((el) => el.textContent).join('\n');
     return messagesText + '\n' + inputText;
   }
 

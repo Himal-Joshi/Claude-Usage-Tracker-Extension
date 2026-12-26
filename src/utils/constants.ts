@@ -44,17 +44,17 @@ export const TOKENS_PER_MILLION = 1_000_000;
 // Context and rate limit constants
 // ---------------------------------------------------------------------------
 
-/** Context window size for Pro and Team plans (tokens). */
+/** Context window size for Pro and Team plans (baseline fallback tokens). */
 export const PRO_CONTEXT_LIMIT = 200_000;
 
-/** Context window size for Free plan (tokens). */
-export const FREE_CONTEXT_LIMIT = 100_000;
+/** Context window size baseline for Free plan (tokens). */
+export const FREE_CONTEXT_LIMIT = 200_000;
 
-/** Maximum characters to process for token estimation (4 chars/token × 200k limit). */
-export const TRUNCATE_CHAR_LIMIT = 800_000;
+/** Maximum characters to process for token estimation (4 chars/token × 1M limit). */
+export const TRUNCATE_CHAR_LIMIT = 4_000_000;
 
-/** Maximum text length sent to the Anthropic count_tokens API. */
-export const API_TEXT_LIMIT = 50_000;
+/** Maximum text length sent to the Anthropic count_tokens API (4 chars/token × 1M limit). */
+export const API_TEXT_LIMIT = 4_000_000;
 
 // ---------------------------------------------------------------------------
 // Timing constants
@@ -103,6 +103,45 @@ const BODY_SCAN_LIMIT = 5000;
 // ---------------------------------------------------------------------------
 // Model detection
 // ---------------------------------------------------------------------------
+
+/**
+ * Returns the raw model label text from Claude's UI model selector elements,
+ * preserving version numbers (e.g. "Opus 5.6", "Sonnet 4.6") for context limit lookup.
+ */
+export function detectModelLabel(): string | null {
+  const modelKeyword = /(opus|sonnet|haiku|fable)/i;
+  const pickCandidate = (candidates: Array<string | null | undefined>): string | null => {
+    for (const raw of candidates) {
+      const trimmed = raw?.trim();
+      if (trimmed && modelKeyword.test(trimmed)) return trimmed;
+    }
+    return null;
+  };
+
+  const testIdEl = document.querySelector('[data-testid*="model"]');
+  if (testIdEl) {
+    const match = pickCandidate([testIdEl.textContent, testIdEl.getAttribute('aria-label')]);
+    if (match) return match;
+  }
+
+  const modelButtons = document.querySelectorAll(
+    'button[aria-label*="model"], button[aria-label*="picker"], button[aria-label*="version"]'
+  );
+  for (const btn of modelButtons) {
+    const match = pickCandidate([btn.textContent, btn.getAttribute('aria-label')]);
+    if (match) return match;
+  }
+
+  const selectorEls = document.querySelectorAll(
+    '[class*="model-selector"], [class*="ModelSelector"], [class*="model-picker"]'
+  );
+  for (const el of selectorEls) {
+    const match = pickCandidate([el.textContent]);
+    if (match) return match;
+  }
+
+  return null;
+}
 
 /**
  * Detects the active Claude model from the UI DOM by scanning

@@ -72,6 +72,7 @@ async function handleGetPublicSettings(sendResponse: (response: unknown) => void
       success: true,
       hasApiKey: !!settings.anthropicApiKey,
       claudePlan: settings.claudePlan || 'Free',
+      contextWindowLimit: settings.contextWindowLimit,
     });
   } catch (e: unknown) {
     sendResponse({ error: (e as Error).message });
