@@ -97,8 +97,8 @@ export const StorageManager = {
       stats[date] = { date, inputTokens: 0, outputTokens: 0, conversationsCount: 0 };
     }
 
-    stats[date].inputTokens += inputDelta;
-    stats[date].outputTokens += outputDelta;
+    stats[date].inputTokens = Math.max(0, (stats[date].inputTokens || 0) + Math.max(0, inputDelta));
+    stats[date].outputTokens = Math.max(0, (stats[date].outputTokens || 0) + Math.max(0, outputDelta));
 
     await chrome.storage.local.set({ stats });
   },

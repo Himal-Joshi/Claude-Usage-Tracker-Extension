@@ -80,7 +80,7 @@ const ContentApp: React.FC = () => {
   return (
     <>
       <div
-        className="flex flex-col gap-1.5 w-full rounded-xl border border-white/[0.08] px-3 py-1.5 mb-2 text-zinc-300 text-[11px] font-sans transition-all select-none shadow-sm tabular-nums"
+        className="flex flex-col gap-1.5 w-full rounded-xl border border-white/[0.08] px-3 py-1.5 text-zinc-300 text-[11px] font-sans transition-all select-none shadow-sm tabular-nums"
         style={{
           background: 'rgba(28, 27, 25, 0.92)',
           backdropFilter: 'blur(10px)',

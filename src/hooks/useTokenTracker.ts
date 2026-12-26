@@ -124,6 +124,7 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
 
   const [currentChatId, setCurrentChatId] = useState(window.location.pathname);
   const isInitialRef = useRef(true);
+  const lastRecordedChatRef = useRef<string | null>(null);
 
   const lastTurnsCountRef = useRef(0);
   const lastInputTokensRef = useRef(0);
@@ -137,6 +138,7 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
       if (pathname !== currentChatId) {
         setCurrentChatId(pathname);
         isInitialRef.current = true;
+        lastRecordedChatRef.current = null;
         lastTurnsCountRef.current = 0;
         lastInputTokensRef.current = 0;
         lastOutputTokensRef.current = 0;
@@ -150,14 +152,26 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
 
   // Track today's total and refresh context limit when settings change
   useEffect(() => {
+    const sumClamped = (entry: DailyStats) =>
+      Math.max(0, entry.inputTokens || 0) + Math.max(0, entry.outputTokens || 0);
+
     const fetchTodayTotal = async () => {
       if (!isContextValid()) return;
       try {
         const today = new Date().toISOString().split('T')[0];
         const data = await chrome.storage.local.get('stats');
         const stats = (data.stats as Record<string, DailyStats>) || {};
-        if (stats[today]) {
-          setTodayTotal((stats[today].inputTokens || 0) + (stats[today].outputTokens || 0));
+        const todayStats = stats[today];
+        if (todayStats) {
+          const safeInput = Math.max(0, todayStats.inputTokens || 0);
+          const safeOutput = Math.max(0, todayStats.outputTokens || 0);
+          setTodayTotal(safeInput + safeOutput);
+
+          // Auto-heal previously corrupted negative values in storage
+          if (todayStats.inputTokens < 0 || todayStats.outputTokens < 0) {
+            stats[today] = { ...todayStats, inputTokens: safeInput, outputTokens: safeOutput };
+            chrome.storage.local.set({ stats }).catch(() => {});
+          }
         }
       } catch {
         // Storage unavailable
@@ -171,7 +185,7 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
         const today = new Date().toISOString().split('T')[0];
         const newStats = (changes.stats.newValue as Record<string, DailyStats>) || {};
         if (newStats[today]) {
-          setTodayTotal((newStats[today].inputTokens || 0) + (newStats[today].outputTokens || 0));
+          setTodayTotal(sumClamped(newStats[today]));
         }
       }
       if (areaName === 'local' && changes.settings) {
@@ -199,14 +213,16 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
     const recordDailyUsage = (tokenCount: number, turnsCount: number) => {
       if (!recordStats) return;
       const today = new Date().toISOString().split('T')[0];
+      const pathname = window.location.pathname;
       const isInputFocused =
         document.activeElement?.getAttribute('contenteditable') === 'true' ||
         document.activeElement?.tagName === 'TEXTAREA';
 
-      if (isInitialRef.current) {
+      if (isInitialRef.current || lastRecordedChatRef.current !== pathname) {
+        lastRecordedChatRef.current = pathname;
         lastTurnsCountRef.current = turnsCount;
-        lastInputTokensRef.current = Math.floor(tokenCount * (1 - ESTIMATED_OUTPUT_RATIO));
-        lastOutputTokensRef.current = Math.ceil(tokenCount * ESTIMATED_OUTPUT_RATIO);
+        lastInputTokensRef.current = tokenCount;
+        lastOutputTokensRef.current = 0;
         lastTotalTokensRef.current = tokenCount;
         isInitialRef.current = false;
         return;
@@ -214,16 +230,18 @@ export function useTokenTracker(options: { recordStats?: boolean } = {}) {
 
       if (turnsCount > lastTurnsCountRef.current) {
         const inputDelta = Math.max(0, tokenCount - lastTotalTokensRef.current);
-        StorageManager.updateDailyStats(today, window.location.pathname, inputDelta, 0).catch(() => {});
+        if (inputDelta > 0) {
+          StorageManager.updateDailyStats(today, pathname, inputDelta, 0).catch(() => {});
+        }
         lastTurnsCountRef.current = turnsCount;
         lastInputTokensRef.current = tokenCount;
         lastOutputTokensRef.current = 0;
         lastTotalTokensRef.current = tokenCount;
-      } else if (turnsCount === lastTurnsCountRef.current && lastInputTokensRef.current > 0 && !isInputFocused) {
+      } else if (turnsCount === lastTurnsCountRef.current && !isInputFocused) {
         const currentOutput = Math.max(0, tokenCount - lastInputTokensRef.current);
         const outputDelta = currentOutput - lastOutputTokensRef.current;
-        if (outputDelta !== 0) {
-          StorageManager.updateDailyStats(today, window.location.pathname, 0, outputDelta).catch(() => {});
+        if (outputDelta > 0) {
+          StorageManager.updateDailyStats(today, pathname, 0, outputDelta).catch(() => {});
           lastOutputTokensRef.current = currentOutput;
           lastTotalTokensRef.current = tokenCount;
         }
