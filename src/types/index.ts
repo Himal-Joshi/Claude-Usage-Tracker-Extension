@@ -1,5 +1,26 @@
 /** Supported Claude subscription plans. */
-export type ClaudePlan = 'Free' | 'Pro' | 'Team';
+export type ClaudePlan = 'Free' | 'Pro' | 'Team' | 'Max' | 'Enterprise';
+
+/** Approximate token breakdown across content types in the active chat. */
+export interface ContextBreakdown {
+  messages: number;
+  thinking: number;
+  tools: number;
+  attachments: number;
+  hasUntrackedMedia: boolean;
+}
+
+/** Resolved context window metadata and current usage for the active chat. */
+export interface ContextWindowInfo {
+  limit: number;
+  percentage: number;
+  remaining: number;
+  modelLabel: string;
+  source: 'manual' | 'model' | 'default';
+  maxOutputTokens?: number;
+  breakdown: ContextBreakdown;
+  isCoworkCappedCandidate?: boolean;
+}
 
 /** A single message within a conversation. */
 export interface Message {
@@ -51,6 +72,7 @@ export interface UserSettings {
   claudePlan?: ClaudePlan;
   sessionMessageLimit?: number;
   weeklyMessageLimit?: number;
+  contextWindowLimit?: number;
 }
 
 /** Top-level persisted extension state. */

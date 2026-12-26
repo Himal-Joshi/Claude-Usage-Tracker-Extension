@@ -7,9 +7,11 @@ import { SESSION_WINDOW_MS, WEEKLY_WINDOW_MS } from './constants';
 
 /** Default message limits per plan when not overridden by user settings. */
 const PLAN_DEFAULTS: Record<ClaudePlan, { session: number; weekly: number }> = {
-  Free: { session: 40,  weekly: 50   },
-  Pro:  { session: 45,  weekly: 300  },
-  Team: { session: 100, weekly: 1000 },
+  Free:       { session: 40,  weekly: 50   },
+  Pro:        { session: 45,  weekly: 300  },
+  Team:       { session: 100, weekly: 1000 },
+  Max:        { session: 225, weekly: 1500 },
+  Enterprise: { session: 100, weekly: 1000 },
 };
 
 /**
