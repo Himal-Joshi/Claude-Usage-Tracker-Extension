@@ -113,8 +113,8 @@ const OptionsApp: React.FC = () => {
   const calculateTotalCost = () => {
     let total = 0;
     Object.values(stats).forEach(stat => {
-      const inputMillions = stat.inputTokens / TOKENS_PER_MILLION;
-      const outputMillions = stat.outputTokens / TOKENS_PER_MILLION;
+      const inputMillions = Math.max(0, stat.inputTokens || 0) / TOKENS_PER_MILLION;
+      const outputMillions = Math.max(0, stat.outputTokens || 0) / TOKENS_PER_MILLION;
       total += (inputMillions * RATES.sonnet.input) + (outputMillions * RATES.sonnet.output);
     });
     return total;
@@ -467,11 +467,11 @@ const OptionsApp: React.FC = () => {
                       <div className="flex gap-4 text-right">
                         <div className="flex flex-col">
                           <span className="text-[10px] text-gray-500 uppercase font-semibold">Input</span>
-                          <span className="text-xs text-orange-400 font-mono">{(stat.inputTokens / 1000).toFixed(1)}k</span>
+                          <span className="text-xs text-orange-400 font-mono">{(Math.max(0, stat.inputTokens || 0) / 1000).toFixed(1)}k</span>
                         </div>
                         <div className="flex flex-col">
                           <span className="text-[10px] text-gray-500 uppercase font-semibold">Output</span>
-                          <span className="text-xs text-orange-400 font-mono">{(stat.outputTokens / 1000).toFixed(1)}k</span>
+                          <span className="text-xs text-orange-400 font-mono">{(Math.max(0, stat.outputTokens || 0) / 1000).toFixed(1)}k</span>
                         </div>
                       </div>
                     </div>

@@ -29,6 +29,31 @@ import './index.css';
 // Injectors
 // ---------------------------------------------------------------------------
 
+function isNewChatPage(): boolean {
+  const pathname = window.location.pathname;
+  return pathname === '/' || pathname === '/new' || pathname.startsWith('/new/');
+}
+
+function positionAppRoot(rootElement: HTMLElement, chatBox: HTMLElement): void {
+  const placeBelow = isNewChatPage();
+  const desiredClass = placeBelow
+    ? 'w-full pointer-events-auto mt-2'
+    : 'w-full pointer-events-auto mb-2';
+
+  if (rootElement.className !== desiredClass) {
+    rootElement.className = desiredClass;
+  }
+
+  // Show below the prompt box only on new chat; keep above it inside active chats.
+  if (placeBelow) {
+    if (chatBox.nextElementSibling !== rootElement) {
+      chatBox.insertAdjacentElement('afterend', rootElement);
+    }
+  } else if (rootElement.nextElementSibling !== chatBox) {
+    chatBox.insertAdjacentElement('beforebegin', rootElement);
+  }
+}
+
 function injectApp() {
   const chatBox = findChatBoxContainer();
   if (!chatBox || !chatBox.parentElement) {
@@ -42,18 +67,13 @@ function injectApp() {
     if (existingRoot === chatBox || existingRoot.contains(chatBox)) {
       return;
     }
-    if (existingRoot.nextElementSibling !== chatBox) {
-      chatBox.insertAdjacentElement('beforebegin', existingRoot);
-    }
+    positionAppRoot(existingRoot, chatBox);
     return;
   }
 
   const rootElement = document.createElement('div');
   rootElement.id = 'claude-usage-tracker-root';
-  rootElement.className = 'w-full pointer-events-auto';
-
-  // Inject cleanly ABOVE the chat box so it never collides with internal controls (+, Chat, Cowork, model picker)
-  chatBox.insertAdjacentElement('beforebegin', rootElement);
+  positionAppRoot(rootElement, chatBox);
 
   const root = createRoot(rootElement);
   root.render(<ContentApp />);
