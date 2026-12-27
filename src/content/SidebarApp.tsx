@@ -24,7 +24,9 @@ const SidebarApp: React.FC = () => {
 
   const handleOpenSettings = () => {
     if (!isContextValid()) return;
-    chrome.runtime.sendMessage({ action: 'open_options' });
+    chrome.runtime.sendMessage({ action: 'open_options' }, () => {
+      void chrome.runtime.lastError;
+    });
   };
 
   const sessionBarColor = getUsageBarColor(stats.sessionPercentage);
