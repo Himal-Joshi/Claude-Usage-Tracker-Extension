@@ -39,65 +39,129 @@ const OptionsApp: React.FC = () => {
   const [activeChatLoading, setActiveChatLoading] = useState(false);
   const [copiedContext, setCopiedContext] = useState(false);
 
-  const fetchActiveChatContext = (): Promise<ActiveChatContext | null> => {
+  const getActiveTab = (): Promise<chrome.tabs.Tab | null> => {
     return new Promise((resolve) => {
       chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        const tab = tabs[0];
-        if (tab && tab.id && tab.url && tab.url.includes('claude.ai/chat/')) {
-          chrome.tabs.sendMessage(tab.id, { action: 'get_chat_context' }, (response) => {
-            if (chrome.runtime.lastError) {
-              console.log('No response from content script:', chrome.runtime.lastError);
-              resolve(null);
-              return;
-            }
-            if (response && response.success) {
-              resolve({
-                title: response.title,
-                turns: response.turns,
-                url: tab.url || '',
-                markdown: response.markdown,
-                plainText: response.plainText,
-                model: response.model,
-              });
-              return;
-            }
-            resolve(null);
-          });
-        } else {
-          resolve(null);
-        }
+        resolve(tabs[0] ?? null);
       });
     });
   };
 
-  const fetchActiveChat = () => {
-    setActiveChatLoading(true);
-    fetchActiveChatContext()
-      .then(async (context) => {
-        if (context) {
-          setActiveChat(context);
-          await chrome.storage.local.set({ lastActiveChat: context });
+  const fetchActiveChatContext = async (): Promise<{ context: ActiveChatContext | null; tabUrl: string }> => {
+    const tab = await getActiveTab();
+    const tabUrl = tab?.url || '';
+    if (!tab?.id || !tabUrl.includes('claude.ai/chat/')) {
+      return { context: null, tabUrl };
+    }
+
+    const context = await new Promise<ActiveChatContext | null>((resolve) => {
+      chrome.tabs.sendMessage(tab.id!, { action: 'get_chat_context' }, (response) => {
+        if (chrome.runtime.lastError) {
+          console.log('No response from content script:', chrome.runtime.lastError);
+          resolve(null);
+          return;
         }
-      })
-      .finally(() => setActiveChatLoading(false));
+        if (response && response.success) {
+          resolve({
+            title: response.title,
+            turns: response.turns,
+            url: tabUrl,
+            markdown: response.markdown,
+            plainText: response.plainText,
+            model: response.model,
+          });
+          return;
+        }
+        resolve(null);
+      });
+    });
+
+    if (context) {
+      await chrome.storage.local.set({ lastActiveChat: context });
+    }
+    return { context, tabUrl };
+  };
+
+  const resolveUsableContext = async (): Promise<ActiveChatContext | null> => {
+    const { context, tabUrl } = await fetchActiveChatContext();
+    if (context) return context;
+    if (activeChat && activeChat.url === tabUrl && (activeChat.markdown || activeChat.plainText)) {
+      return activeChat;
+    }
+    return null;
+  };
+
+  const loadActiveChatMeta = async (): Promise<ActiveChatContext | null> => {
+    const tab = await getActiveTab();
+    const tabUrl = tab?.url || '';
+    if (!tab?.id || !tabUrl.includes('claude.ai/chat/')) {
+      return null;
+    }
+
+    const localData = await chrome.storage.local.get('lastActiveChat');
+    const cached = localData.lastActiveChat as ActiveChatContext | undefined;
+    const matchingCached = cached && cached.url === tabUrl ? cached : null;
+
+    const meta = await new Promise<Partial<ActiveChatContext> | null>((resolve) => {
+      chrome.tabs.sendMessage(tab.id!, { action: 'get_chat_meta' }, (response) => {
+        if (chrome.runtime.lastError || !response?.success) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          title: response.title,
+          turns: response.turns,
+          url: tabUrl,
+          model: response.model,
+        });
+      });
+    });
+
+    if (meta) {
+      const merged: ActiveChatContext = {
+        title: meta.title || matchingCached?.title || 'Claude Chat',
+        turns: typeof meta.turns === 'number' ? meta.turns : (matchingCached?.turns || 0),
+        url: tabUrl,
+        markdown: matchingCached?.markdown || '',
+        plainText: matchingCached?.plainText || '',
+        model: meta.model || matchingCached?.model,
+      };
+      await chrome.storage.local.set({ lastActiveChat: merged });
+      return merged;
+    }
+    return matchingCached;
+  };
+
+  const fetchActiveChat = async () => {
+    setActiveChatLoading(true);
+    try {
+      setActiveChat(await loadActiveChatMeta());
+    } finally {
+      setActiveChatLoading(false);
+    }
   };
 
   useEffect(() => {
+    let cancelled = false;
     const loadData = async () => {
       try {
-        const state = await StorageManager.getState();
+        const [state, meta] = await Promise.all([
+          StorageManager.getState(),
+          loadActiveChatMeta(),
+        ]);
+        if (cancelled) return;
         setSettings(state.settings);
         setStats(state.stats);
-
-        const localData = await chrome.storage.local.get('lastActiveChat');
-        if (localData.lastActiveChat) {
-          setActiveChat(localData.lastActiveChat as ActiveChatContext);
-        }
+        setActiveChat(meta);
       } catch (err) {
         console.error('Failed to load extension state:', err);
       }
     };
     loadData();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSaveSettings = async () => {
@@ -121,7 +185,7 @@ const OptionsApp: React.FC = () => {
   };
 
   const handleContinueIn = async (targetModel: string, url: string) => {
-    const context = (await fetchActiveChatContext()) ?? activeChat;
+    const context = await resolveUsableContext();
     if (!context) return;
 
     setActiveChat(context);
@@ -143,7 +207,7 @@ const OptionsApp: React.FC = () => {
 
   const handleCopyContext = async () => {
     try {
-      const context = (await fetchActiveChatContext()) ?? activeChat;
+      const context = await resolveUsableContext();
       if (!context) return;
 
       setActiveChat(context);
@@ -156,7 +220,7 @@ const OptionsApp: React.FC = () => {
   };
 
   const handleDownloadMD = async () => {
-    const context = (await fetchActiveChatContext()) ?? activeChat;
+    const context = await resolveUsableContext();
     if (!context) return;
 
     setActiveChat(context);
@@ -237,11 +301,11 @@ const OptionsApp: React.FC = () => {
             
             {activeChat ? (
               <div>
-                <div className="flex items-baseline mb-4">
-                  <span className="text-sm font-medium text-white italic truncate max-w-[280px]" title={activeChat.title}>
+                <div className="flex items-baseline gap-2 mb-4 min-w-0">
+                  <span className="text-sm font-medium text-white italic truncate min-w-0 flex-1" title={activeChat.title}>
                     &ldquo;{activeChat.title}&rdquo;
                   </span>
-                  <span className="text-xs text-gray-400 ml-2 font-normal">
+                  <span className="text-xs text-gray-400 font-normal shrink-0 whitespace-nowrap">
                     &bull; {activeChat.turns} {activeChat.turns === 1 ? 'turn' : 'turns'}
                   </span>
                 </div>

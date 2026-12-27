@@ -287,9 +287,26 @@ async function buildChatContext() {
   return { title, turns, markdown: cleanMarkdown, plainText: cleanPlainText, model: detectModel() };
 }
 
+function getActiveChatMeta() {
+  const docTitle = getCleanChatTitle();
+  const titleElText = docTitle && docTitle !== 'Claude' ? '' : findChatTitleElement()?.textContent?.trim();
+  const title = docTitle && docTitle !== 'Claude' ? docTitle : (titleElText || 'Claude Chat');
+  return {
+    title,
+    turns: getUserMessageCount(),
+    url: window.location.href,
+    model: detectModel(),
+  };
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!isContextValid()) return false;
-  
+
+  if (message.action === 'get_chat_meta') {
+    sendResponse({ success: true, ...getActiveChatMeta() });
+    return false;
+  }
+
   if (message.action === 'get_chat_context') {
     buildChatContext()
       .then((data) => {

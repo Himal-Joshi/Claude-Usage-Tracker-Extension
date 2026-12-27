@@ -56,7 +56,9 @@ const ContentApp: React.FC = () => {
 
   const handleOpenSettings = () => {
     if (!isContextValid()) return;
-    chrome.runtime.sendMessage({ action: 'open_options' });
+    chrome.runtime.sendMessage({ action: 'open_options' }, () => {
+      void chrome.runtime.lastError;
+    });
   };
 
   const rawUserMessages = Array.from(document.querySelectorAll(USER_MESSAGE_SELECTOR_STRING));
