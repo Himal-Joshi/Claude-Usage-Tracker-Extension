@@ -349,7 +349,6 @@ function getUserMessageCount(): number {
 let lastUserMessageCount = 0;
 let lastPathname = window.location.pathname;
 let lastInputTime = 0;
-let lastInputValue = '';
 let lastRecordedTime = 0;
 
 function recordMessageSent() {
@@ -357,7 +356,10 @@ function recordMessageSent() {
   const now = Date.now();
   if (now - lastRecordedTime > RECORD_DEBOUNCE_MS) {
     lastRecordedTime = now;
-    chrome.runtime.sendMessage({ action: 'record_message_sent' });
+    lastInputTime = 0;
+    chrome.runtime.sendMessage({ action: 'record_message_sent' }, () => {
+      void chrome.runtime.lastError;
+    });
   }
 }
 
@@ -368,31 +370,28 @@ function checkMessageSending() {
 
   if (currentInputValue.trim().length > 0) {
     lastInputTime = Date.now();
-    lastInputValue = currentInputValue;
   }
 
   if (currentPathname !== lastPathname) {
     const wasNewChat = lastPathname === '/' || lastPathname === '/new' || lastPathname.includes('/new');
-    const hadRecentInput = Date.now() - lastInputTime < RECENT_INPUT_THRESHOLD_MS || lastInputValue.trim().length > 0;
+    const hadRecentInput = Date.now() - lastInputTime < RECENT_INPUT_THRESHOLD_MS;
 
     if (wasNewChat && hadRecentInput) {
       recordMessageSent();
     }
 
     lastInputTime = 0;
-    lastInputValue = '';
     lastPathname = currentPathname;
     lastUserMessageCount = currentCount;
     return;
   }
 
   if (currentCount > lastUserMessageCount) {
-    const hadRecentInput = Date.now() - lastInputTime < RECENT_INPUT_THRESHOLD_MS || lastInputValue.trim().length > 0;
+    const hadRecentInput = Date.now() - lastInputTime < RECENT_INPUT_THRESHOLD_MS;
     if (hadRecentInput) {
       recordMessageSent();
     }
     lastInputTime = 0;
-    lastInputValue = '';
   }
 
   lastUserMessageCount = currentCount;

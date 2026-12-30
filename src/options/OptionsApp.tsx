@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Settings as SettingsIcon, BarChart2, Shield, AlertCircle, CheckCircle2, ChevronRight, MessageSquare, Save, Zap, Copy, ClipboardCheck, Download, RefreshCw } from 'lucide-react';
 import { StorageManager } from '../storage';
 import { RATES, TOKENS_PER_MILLION, COPY_FEEDBACK_DURATION_MS } from '../utils/constants';
+import { PLAN_DEFAULTS } from '../utils/usageUtils';
 import {
   BASELINE_CONTEXT_LIMIT,
   EXTENDED_500K_LIMIT,
@@ -30,8 +31,8 @@ const OptionsApp: React.FC = () => {
     rememberApiKey: true,
     autoBackup: false,
     claudePlan: 'Free',
-    sessionMessageLimit: 40,
-    weeklyMessageLimit: 50
+    sessionMessageLimit: 0,
+    weeklyMessageLimit: 0,
   });
   const [stats, setStats] = useState<Record<string, DailyStats>>({});
   const [isSaved, setIsSaved] = useState(false);
@@ -422,21 +423,28 @@ const OptionsApp: React.FC = () => {
                   <label className="text-[11px] text-gray-500">Session (5h) Limit</label>
                   <input
                     type="number"
-                    value={settings.sessionMessageLimit}
-                    onChange={(e) => setSettings({ ...settings, sessionMessageLimit: parseInt(e.target.value) || 0 })}
-                    className="w-full bg-black/20 border border-white/[0.06] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-orange-500/50"
+                    min={0}
+                    placeholder={String(PLAN_DEFAULTS[settings.claudePlan || 'Free'].session)}
+                    value={settings.sessionMessageLimit || ''}
+                    onChange={(e) => setSettings({ ...settings, sessionMessageLimit: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                    className="w-full bg-black/20 border border-white/[0.06] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-orange-500/50 placeholder:text-gray-600"
                   />
                 </div>
                 <div className="flex-1 space-y-1.5">
                   <label className="text-[11px] text-gray-500">Weekly Limit</label>
                   <input
                     type="number"
-                    value={settings.weeklyMessageLimit}
-                    onChange={(e) => setSettings({ ...settings, weeklyMessageLimit: parseInt(e.target.value) || 0 })}
-                    className="w-full bg-black/20 border border-white/[0.06] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-orange-500/50"
+                    min={0}
+                    placeholder={String(PLAN_DEFAULTS[settings.claudePlan || 'Free'].weekly)}
+                    value={settings.weeklyMessageLimit || ''}
+                    onChange={(e) => setSettings({ ...settings, weeklyMessageLimit: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                    className="w-full bg-black/20 border border-white/[0.06] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-orange-500/50 placeholder:text-gray-600"
                   />
                 </div>
               </div>
+              <p className="text-[11px] text-gray-500 leading-relaxed">
+                Leave blank (or 0) to use the default estimate for your selected plan ({PLAN_DEFAULTS[settings.claudePlan || 'Free'].session}/5h, {PLAN_DEFAULTS[settings.claudePlan || 'Free'].weekly}/week).
+              </p>
             </div>
 
             <hr className="border-white/[0.06]" />

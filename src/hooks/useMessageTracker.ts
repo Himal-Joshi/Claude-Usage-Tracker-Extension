@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { StorageManager } from '../storage';
-import { calculateUsageStats } from '../utils/usageUtils';
+import { calculateUsageStats, PLAN_DEFAULTS } from '../utils/usageUtils';
 import { isContextValid } from '../utils/chromeHelpers';
 import { STATS_REFRESH_INTERVAL_MS } from '../utils/constants';
 import type { UsageStats } from '../types';
@@ -8,12 +8,12 @@ import type { UsageStats } from '../types';
 /** Default usage stats displayed before data is loaded. */
 const DEFAULT_STATS: UsageStats = {
   sessionCount: 0,
-  sessionLimit: 40,
+  sessionLimit: PLAN_DEFAULTS.Free.session,
   sessionPercentage: 0,
   weeklyCount: 0,
-  weeklyLimit: 50,
+  weeklyLimit: PLAN_DEFAULTS.Free.weekly,
   weeklyPercentage: 0,
-  messagesLeft: 40,
+  messagesLeft: PLAN_DEFAULTS.Free.session,
   resetTime: 'Not set',
 };
 
