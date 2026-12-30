@@ -7,7 +7,9 @@ import {
   UNICODE_TOKEN_MULTIPLIER,
   ASCII_CHARS_PER_TOKEN,
   WEEKLY_WINDOW_MS,
+  RECORD_DEBOUNCE_MS,
 } from '../utils/constants';
+import { dedupeMessageTimes } from '../utils/usageUtils';
 import type { ModelType } from '../utils/constants';
 
 // ---------------------------------------------------------------------------
@@ -151,15 +153,34 @@ async function handleOptimizePrompt(
   }
 }
 
-/** Records a message send timestamp, pruning entries older than 7 days. */
+const API_SYNC_DEDUPE_MS = 15_000;
+let messageTimesQueue: Promise<void> = Promise.resolve();
+
+/** Serializes read-modify-write updates to messageTimes to avoid racing writes. */
+function updateMessageTimes(updater: (existing: number[], cutoff: number) => number[]): Promise<void> {
+  const task = messageTimesQueue.then(async () => {
+    const result = await chrome.storage.local.get('messageTimes');
+    const existing = (result.messageTimes as number[]) || [];
+    const cutoff = Date.now() - WEEKLY_WINDOW_MS;
+    const next = updater(existing, cutoff).filter((t) => t > cutoff);
+    await chrome.storage.local.set({ messageTimes: next });
+  });
+  messageTimesQueue = task.catch(() => {});
+  return task;
+}
+
+/** Records a message send timestamp, deduplicating bursts and pruning entries older than 7 days. */
 async function handleRecordMessageSent(sendResponse: (response: unknown) => void): Promise<void> {
   try {
-    const timesResult = await chrome.storage.local.get('messageTimes');
-    const times = (timesResult.messageTimes as number[]) || [];
-    times.push(Date.now());
-    const cutoff = Date.now() - WEEKLY_WINDOW_MS;
-    const filteredTimes = times.filter(t => t > cutoff);
-    await chrome.storage.local.set({ messageTimes: filteredTimes });
+    const now = Date.now();
+    await updateMessageTimes((existing) => {
+      const cleaned = dedupeMessageTimes(existing, RECORD_DEBOUNCE_MS);
+      if (cleaned.some((t) => Math.abs(t - now) < RECORD_DEBOUNCE_MS)) {
+        return cleaned;
+      }
+      cleaned.push(now);
+      return cleaned;
+    });
     sendResponse({ success: true });
   } catch (e: unknown) {
     sendResponse({ error: (e as Error).message });
@@ -236,23 +257,19 @@ async function handleFetchConversation(
       const humanMessageTimes = chatMessages
         .filter((msg: any) => msg.sender === 'human')
         .map((msg: any) => new Date(msg.created_at).getTime())
-        .filter((t: number) => !isNaN(t) && t > Date.now() - 7 * 24 * 60 * 60 * 1000);
-      
-      const storageResult = await chrome.storage.local.get('messageTimes');
-      const existingTimes = (storageResult.messageTimes as number[]) || [];
-      
-      // Deduplicate with 2-second tolerance to avoid doubling up manual entries
-      const merged = [...existingTimes];
-      for (const t of humanMessageTimes) {
-        if (!merged.some(ex => Math.abs(ex - t) < 15_000)) {
-          merged.push(t);
+        .filter((t: number) => !isNaN(t) && t > Date.now() - WEEKLY_WINDOW_MS);
+
+      await updateMessageTimes((existing) => {
+        // First collapse any pre-existing near-duplicate local entries (< 2s apart)
+        const merged = dedupeMessageTimes(existing, RECORD_DEBOUNCE_MS);
+        // Merge API timestamps using 15s tolerance to avoid doubling local sends vs server created_at
+        for (const t of humanMessageTimes) {
+          if (!merged.some((ex) => Math.abs(ex - t) < API_SYNC_DEDUPE_MS)) {
+            merged.push(t);
+          }
         }
-      }
-      merged.sort((a, b) => a - b);
-      
-      const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-      const filtered = merged.filter(t => t > cutoff);
-      await chrome.storage.local.set({ messageTimes: filtered });
+        return merged.sort((a, b) => a - b);
+      });
     } catch (err) {
       console.error('Failed to sync message times:', err);
     }

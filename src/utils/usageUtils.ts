@@ -6,13 +6,28 @@ import { SESSION_WINDOW_MS, WEEKLY_WINDOW_MS } from './constants';
 // ---------------------------------------------------------------------------
 
 /** Default message limits per plan when not overridden by user settings. */
-const PLAN_DEFAULTS: Record<ClaudePlan, { session: number; weekly: number }> = {
-  Free:       { session: 40,  weekly: 50   },
+export const PLAN_DEFAULTS: Record<ClaudePlan, { session: number; weekly: number }> = {
+  Free:       { session: 40,  weekly: 280  },
   Pro:        { session: 45,  weekly: 300  },
   Team:       { session: 100, weekly: 1000 },
   Max:        { session: 225, weekly: 1500 },
   Enterprise: { session: 100, weekly: 1000 },
 };
+
+/**
+ * Sorts message timestamps ascending and collapses duplicate entries that fall
+ * within `windowMs` of the previously kept timestamp.
+ */
+export function dedupeMessageTimes(times: number[], windowMs: number): number[] {
+  const sorted = [...times].filter((t) => Number.isFinite(t) && t > 0).sort((a, b) => a - b);
+  const result: number[] = [];
+  for (const t of sorted) {
+    if (result.length === 0 || t - result[result.length - 1] >= windowMs) {
+      result.push(t);
+    }
+  }
+  return result;
+}
 
 /**
  * Computes session (5-hour rolling) and weekly (7-day rolling) usage
@@ -30,8 +45,14 @@ export function calculateUsageStats(messageTimes: number[], settings: UserSettin
   const sessionTimes = messageTimes.filter(t => t > now - SESSION_WINDOW_MS);
   const weeklyTimes = messageTimes.filter(t => t > now - WEEKLY_WINDOW_MS);
 
-  const sessionLimit = settings.sessionMessageLimit || defaults.session;
-  const weeklyLimit = settings.weeklyMessageLimit || defaults.weekly;
+  const sessionLimit =
+    settings.sessionMessageLimit && settings.sessionMessageLimit > 0
+      ? settings.sessionMessageLimit
+      : defaults.session;
+  const weeklyLimit =
+    settings.weeklyMessageLimit && settings.weeklyMessageLimit > 0
+      ? settings.weeklyMessageLimit
+      : defaults.weekly;
 
   const sessionCount = sessionTimes.length;
   const weeklyCount = weeklyTimes.length;
